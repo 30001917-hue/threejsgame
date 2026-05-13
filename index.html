@@ -1,0 +1,417 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Watcher - Three.js Horror</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background-color: #000;
+            font-family: 'Courier New', Courier, monospace;
+            color: white;
+            user-select: none;
+        }
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            z-index: 5;
+        }
+        #score {
+            position: absolute;
+            top: 20px; left: 20px;
+            font-size: 1.5rem;
+            color: rgba(255, 255, 255, 0.7);
+        }
+        #blocker {
+            position: absolute;
+            width: 100%; height: 100%;
+            background-color: rgba(0,0,0,0.9);
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 10;
+            pointer-events: auto;
+        }
+        #instructions {
+            text-align: center;
+            cursor: pointer;
+            padding: 40px;
+            border: 1px solid #333;
+            background: #111;
+            box-shadow: 0 0 20px #000;
+        }
+        h1 {
+            font-size: 3rem;
+            color: #a00;
+            text-shadow: 0 0 10px #f00;
+            margin: 0 0 20px 0;
+            letter-spacing: 5px;
+        }
+        p { font-size: 1.2rem; line-height: 1.5; color: #ccc; }
+        
+        #game-over {
+            display: none;
+            position: absolute;
+            width: 100%; height: 100%;
+            background-color: rgba(50, 0, 0, 0.9);
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            z-index: 20;
+            pointer-events: auto;
+        }
+        .btn {
+            margin-top: 30px;
+            padding: 10px 20px;
+            background: #a00;
+            color: white;
+            border: none;
+            font-size: 1.2rem;
+            cursor: pointer;
+            font-family: inherit;
+        }
+        .btn:hover { background: #f00; }
+        
+        /* CRT overlay effect */
+        #scanlines {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.25) 50%), linear-gradient(90deg, rgba(255, 0, 0, 0.06), rgba(0, 255, 0, 0.02), rgba(0, 0, 255, 0.06));
+            background-size: 100% 4px, 3px 100%;
+            pointer-events: none;
+            z-index: 8;
+            opacity: 0.4;
+        }
+    </style>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+</head>
+<body>
+    <div id="scanlines"></div>
+    <div id="ui-layer">
+        <div id="score">Survived: 0.0s</div>
+    </div>
+
+    <div id="blocker">
+        <div id="instructions">
+            <h1>T H E &nbsp; W A T C H E R</h1>
+            <p>Click to enter the void.</p>
+            <p style="color:#777; font-size:1rem; margin-top:20px;">
+                WASD to Move | Mouse to Look<br>
+                Keep your flashlight moving.<br>
+                Don't let it catch you.
+            </p>
+        </div>
+    </div>
+
+    <div id="game-over">
+        <h1 style="font-size: 5rem;">IT FOUND YOU</h1>
+        <p id="final-time" style="font-size: 2rem; color: white;">You survived for X seconds.</p>
+        <button class="btn" onclick="location.reload()">Descend Again</button>
+    </div>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- Game Variables ---
+        let camera, scene, renderer, controls;
+        let flashlight, monster;
+        let prevTime = performance.now();
+        let timeSurvived = 0;
+        let isGameOver = false;
+        let gameActive = false;
+        
+        // Movement tracking
+        const velocity = new THREE.Vector3();
+        const direction = new THREE.Vector3();
+        let moveForward = false, moveBackward = false, moveLeft = false, moveRight = false;
+        const playerSpeed = 40.0;
+        
+        // Monster attributes
+        let monsterBaseSpeed = 4.0;
+        let monsterSpeedMultiplier = 1.0;
+
+        // Audio Context (Dynamic Horror Synth)
+        let audioCtx, osc, lfo, gainNode;
+
+        // --- Initialization ---
+        init();
+        animate();
+
+        function init() {
+            // 1. Setup Scene and Camera
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x020202);
+            scene.fog = new THREE.FogExp2(0x020202, 0.05); // Thick dark fog
+
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 100);
+            camera.position.y = 2; // Player height
+
+            // 2. Setup Lighting (Atmosphere + Flashlight)
+            const ambientLight = new THREE.AmbientLight(0x111122, 0.2); // Creepy blue ambient
+            scene.add(ambientLight);
+
+            flashlight = new THREE.SpotLight(0xffeedd, 5, 40, Math.PI / 6, 0.5, 1);
+            flashlight.position.set(0, 0, 0);
+            scene.add(flashlight);
+            scene.add(flashlight.target);
+
+            // 3. Environment: The Void Floor
+            const floorGeo = new THREE.PlaneGeometry(500, 500, 10, 10);
+            const floorMat = new THREE.MeshStandardMaterial({ 
+                color: 0x1a1a1a, 
+                roughness: 0.9, 
+                metalness: 0.1 
+            });
+            const floor = new THREE.Mesh(floorGeo, floorMat);
+            floor.rotation.x = -Math.PI / 2;
+            scene.add(floor);
+
+            // 4. Environment: Monolithic Pillars
+            const pillarGeo = new THREE.BoxGeometry(2, 20, 2);
+            const pillarMat = new THREE.MeshStandardMaterial({ color: 0x0a0a0a });
+            
+            for (let i = 0; i < 200; i++) {
+                const pillar = new THREE.Mesh(pillarGeo, pillarMat);
+                // Random placement, but keep center relatively clear
+                let px = (Math.random() - 0.5) * 200;
+                let pz = (Math.random() - 0.5) * 200;
+                if (Math.abs(px) < 10 && Math.abs(pz) < 10) px += 20; // push out from spawn
+                
+                pillar.position.set(px, 10, pz);
+                scene.add(pillar);
+            }
+
+            // 5. The Monster
+            const monsterGeo = new THREE.CylinderGeometry(0.5, 0.5, 3, 8);
+            const monsterMat = new THREE.MeshStandardMaterial({ 
+                color: 0x000000,
+                emissive: 0x880000, // Glowing red
+                emissiveIntensity: 0.8
+            });
+            monster = new THREE.Mesh(monsterGeo, monsterMat);
+            monster.position.set(0, 1.5, -40); // Spawn 40 units away
+            scene.add(monster);
+
+            // Add a red point light to the monster
+            const monsterLight = new THREE.PointLight(0xff0000, 2, 10);
+            monster.add(monsterLight);
+
+            // 6. Renderer Setup
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setPixelRatio(window.devicePixelRatio);
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            document.body.appendChild(renderer.domElement);
+
+            // 7. Controls Setup
+            controls = new PointerLockControls(camera, document.body);
+
+            const blocker = document.getElementById('blocker');
+            const instructions = document.getElementById('instructions');
+
+            instructions.addEventListener('click', function () {
+                controls.lock();
+            });
+
+            controls.addEventListener('lock', function () {
+                blocker.style.display = 'none';
+                if (!gameActive && !isGameOver) {
+                    gameActive = true;
+                    initAudio(); // Start audio context on user interaction
+                }
+            });
+
+            controls.addEventListener('unlock', function () {
+                if (!isGameOver) blocker.style.display = 'flex';
+            });
+
+            scene.add(controls.getObject());
+
+            // Keyboard Listeners
+            const onKeyDown = function (event) {
+                switch (event.code) {
+                    case 'ArrowUp':
+                    case 'KeyW': moveForward = true; break;
+                    case 'ArrowLeft':
+                    case 'KeyA': moveLeft = true; break;
+                    case 'ArrowDown':
+                    case 'KeyS': moveBackward = true; break;
+                    case 'ArrowRight':
+                    case 'KeyD': moveRight = true; break;
+                }
+            };
+
+            const onKeyUp = function (event) {
+                switch (event.code) {
+                    case 'ArrowUp':
+                    case 'KeyW': moveForward = false; break;
+                    case 'ArrowLeft':
+                    case 'KeyA': moveLeft = false; break;
+                    case 'ArrowDown':
+                    case 'KeyS': moveBackward = false; break;
+                    case 'ArrowRight':
+                    case 'KeyD': moveRight = false; break;
+                }
+            };
+
+            document.addEventListener('keydown', onKeyDown);
+            document.addEventListener('keyup', onKeyUp);
+            window.addEventListener('resize', onWindowResize);
+        }
+
+        function initAudio() {
+            audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            
+            // Deep bass hum oscillator
+            osc = audioCtx.createOscillator();
+            osc.type = 'sawtooth';
+            osc.frequency.value = 40; 
+            
+            // LFO to create a pulsing "heartbeat/breathing" effect
+            lfo = audioCtx.createOscillator();
+            lfo.type = 'sine';
+            lfo.frequency.value = 1; // 1 pulse per second initially
+
+            const lfoGain = audioCtx.createGain();
+            lfoGain.gain.value = 20; // Amplitude of the frequency modulation
+            lfo.connect(lfoGain);
+            lfoGain.connect(osc.frequency);
+
+            gainNode = audioCtx.createGain();
+            gainNode.gain.value = 0.2; // Master volume
+
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            osc.start();
+            lfo.start();
+        }
+
+        function updateAudio(distanceToMonster) {
+            if (!audioCtx) return;
+            // The closer the monster, the faster the pulse and higher the volume
+            const intensity = Math.max(0, 1 - (distanceToMonster / 50)); // 0 to 1
+            
+            lfo.frequency.value = 1 + (intensity * 4); // Pulse speeds up from 1hz to 5hz
+            gainNode.gain.value = 0.1 + (intensity * 0.4); // Volume increases
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function triggerGameOver() {
+            isGameOver = true;
+            gameActive = false;
+            controls.unlock();
+            document.getElementById('game-over').style.display = 'flex';
+            document.getElementById('final-time').innerText = `You survived for ${timeSurvived.toFixed(1)} seconds.`;
+            
+            // Stop scary audio, play a harsh noise
+            if (audioCtx) {
+                osc.stop();
+                const noiseEnv = audioCtx.createGain();
+                noiseEnv.gain.setValueAtTime(1, audioCtx.currentTime);
+                noiseEnv.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 1);
+                
+                const noiseOsc = audioCtx.createOscillator();
+                noiseOsc.type = 'square';
+                noiseOsc.frequency.value = 100;
+                noiseOsc.connect(noiseEnv);
+                noiseEnv.connect(audioCtx.destination);
+                noiseOsc.start();
+                noiseOsc.stop(audioCtx.currentTime + 1);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const time = performance.now();
+            const delta = (time - prevTime) / 1000;
+
+            if (controls.isLocked === true && gameActive && !isGameOver) {
+                // --- 1. Update Timer & Difficulty ---
+                timeSurvived += delta;
+                document.getElementById('score').innerText = `Survived: ${timeSurvived.toFixed(1)}s`;
+                
+                // Monster gets 10% faster every 10 seconds
+                monsterSpeedMultiplier = 1 + (timeSurvived / 10) * 0.1;
+
+                // --- 2. Player Movement Physics ---
+                velocity.x -= velocity.x * 10.0 * delta;
+                velocity.z -= velocity.z * 10.0 * delta;
+
+                direction.z = Number(moveForward) - Number(moveBackward);
+                direction.x = Number(moveRight) - Number(moveLeft);
+                direction.normalize();
+
+                if (moveForward || moveBackward) velocity.z -= direction.z * playerSpeed * delta;
+                if (moveLeft || moveRight) velocity.x -= direction.x * playerSpeed * delta;
+
+                controls.moveRight(-velocity.x * delta);
+                controls.moveForward(-velocity.z * delta);
+
+                // --- 3. Flashlight Logic ---
+                // Bind flashlight to camera position
+                flashlight.position.copy(camera.position);
+                // Project target straight ahead of camera
+                const targetPos = new THREE.Vector3(0, 0, -1);
+                targetPos.applyQuaternion(camera.quaternion);
+                targetPos.add(camera.position);
+                flashlight.target.position.copy(targetPos);
+
+                // Flashlight flicker effect (subtle horror trope)
+                if (Math.random() > 0.98) {
+                    flashlight.intensity = 2 + Math.random() * 3;
+                } else {
+                    flashlight.intensity = 5;
+                }
+
+                // --- 4. Monster AI Logic ---
+                const distanceToPlayer = monster.position.distanceTo(camera.position);
+                
+                // Update audio tension
+                updateAudio(distanceToPlayer);
+
+                if (distanceToPlayer < 1.5) {
+                    triggerGameOver();
+                } else {
+                    // Move monster towards player
+                    const monsterDir = new THREE.Vector3();
+                    monsterDir.subVectors(camera.position, monster.position).normalize();
+                    
+                    // The monster slowly matches player Y (floating effect)
+                    monsterDir.y = 0; 
+                    
+                    const currentSpeed = monsterBaseSpeed * monsterSpeedMultiplier;
+                    monster.position.addScaledVector(monsterDir, currentSpeed * delta);
+                    
+                    // Make it face the player
+                    monster.lookAt(camera.position);
+                    
+                    // Very subtle hover animation
+                    monster.position.y = 1.5 + Math.sin(time * 0.002) * 0.2;
+                }
+            }
+
+            prevTime = time;
+            renderer.render(scene, camera);
+        }
+    </script>
+</body>
+</html>
